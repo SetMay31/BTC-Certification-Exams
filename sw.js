@@ -2,7 +2,7 @@
 // Caches the app shell + exam data + images so it works fully offline.
 // Bump CACHE_VERSION whenever app files change so clients pick up updates.
 
-const CACHE_VERSION = "btc-exams-v21";
+const CACHE_VERSION = "btc-exams-v22";
 const SHELL = [
   "./",
   "./index.html",
@@ -45,6 +45,12 @@ const SHELL = [
   "./assets/sd/hc-h.jpg?v=13",
   "./assets/sd/hc-i.jpg?v=13",
   "./assets/sd/hc-j.jpg?v=13",
+  "./data/condiv-idc.enc",
+  "./assets/condiv/coral-genera.jpg?v=13",
+  "./assets/condiv/substrate-codes.jpg?v=13",
+  "./assets/condiv/indicator.jpg?v=13",
+  "./assets/condiv/disease-a.jpg?v=13",
+  "./assets/condiv/disease-b.jpg?v=13",
 ];
 
 self.addEventListener("install", (event) => {

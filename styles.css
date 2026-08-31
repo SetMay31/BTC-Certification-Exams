@@ -53,6 +53,14 @@ body[data-theme="dark"] {
   --accent-soft: #c9dde5;
   --topbar: #0b232d;
 }
+/* ConDiv IDC — darkest (near-black ocean) */
+body[data-theme="darkest"] {
+  --accent: #123c4c;
+  --accent-2: #0c2a36;
+  --accent-ink: #06171f;
+  --accent-soft: #bfd4dc;
+  --topbar: #04121a;
+}
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); }

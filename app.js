@@ -11,6 +11,7 @@ const EXAMS = [
   { id: "conservation-specialist", title: "Conservation Specialist", theme: "light", data: "data/conservation-specialist.enc", available: true },
   { id: "master-conservationist", title: "Master Conservationist", theme: "mid", data: "data/master-conservationist.enc", available: true },
   { id: "scientific-diver", title: "Scientific Diver", theme: "dark", data: "data/scientific-diver.enc", available: true },
+  { id: "condiv-idc-exam", title: "ConDiv IDC Exam", theme: "darkest", data: "data/condiv-idc.enc", available: true, password: "0000" },
 ];
 
 /* Exam data is lightly obfuscated (XOR + base64) so the answer key isn't plain
@@ -26,6 +27,7 @@ const THEME_COLORS = {
   light: { accent: "#6fc3b4", accent2: "#55ad9d", ink: "#2f6f63", soft: "#e0f2ee" },
   mid: { accent: "#2f8a9c", accent2: "#24707f", ink: "#184a56", soft: "#d5e9ee" },
   dark: { accent: "#1d5266", accent2: "#143d4d", ink: "#0c2a36", soft: "#c9dde5" },
+  darkest: { accent: "#123c4c", accent2: "#0c2a36", ink: "#06171f", soft: "#bfd4dc" },
 };
 function themeStyle(theme) {
   const t = THEME_COLORS[theme] || THEME_COLORS.mid;
@@ -50,6 +52,10 @@ const defCache = {};
    memory so marking-driven re-renders don't reset the marker's open/closed state.
    Missing key = open by default. */
 const reviewOpen = {};
+
+/* Which password-protected exams have been unlocked this session (in memory only,
+   so it re-prompts on reload). */
+const unlocked = {};
 
 /* ----------------------------------------------------------------------------
    Persistent DB. { activeExam, attempts: { [examId]: attempt } }
@@ -109,6 +115,27 @@ function fuzzyEqual(value, target) {
 /* One accepted answer-group = array of acceptable variants. */
 function matchesGroup(value, group) {
   return group.some((acc) => fuzzyEqual(value, acc));
+}
+/* Flexible per-answer matcher used by text-slots / photo-id with a `match` mode:
+   - "contains":   student answer contains the (normalised) keyword phrase
+   - "code":       exact code (normalised) with 1-char typo tolerance
+   - "code-fuzzy": ALL-CAPS variants match exactly; other variants match softly
+   - default:      soft (fuzzy) match on every variant */
+function matchAnswer(value, group, mode) {
+  const v = normText(value);
+  if (!v) return false;
+  for (const acc of group) {
+    const a = normText(acc);
+    if (mode === "contains") { if (a && v.includes(a)) return true; continue; }
+    if (mode === "code") { if (v === a || levenshtein(v, a) <= 1) return true; continue; }
+    if (mode === "code-fuzzy") {
+      const isCode = acc === acc.toUpperCase() && /[A-Z0-9]/.test(acc);
+      if (isCode ? v === a : fuzzyEqual(value, acc)) return true;
+      continue;
+    }
+    if (fuzzyEqual(value, acc)) return true;
+  }
+  return false;
 }
 /* Coral genus matching with fuzzy-prefix (lenient) or strict-prefix (disambiguated). */
 function coralMatch(value, part) {
@@ -238,14 +265,13 @@ function grade(q, ans, mark) {
     earned = ok ? max : 0; status = ok ? "correct" : "incorrect";
   } else if (q.type === "text-slots") {
     const values = ans || [];
-    let slotDetail, nMatched;
+    let slotDetail;
     if (q.ordered) {
       // Position-specific: slot i must match answers[i].
       slotDetail = q.answers.map((grp, i) => {
         const val = (values[i] || "").trim();
-        return { value: val, matched: val ? matchesGroup(val, grp) : false };
+        return { value: val, matched: val ? matchAnswer(val, grp, q.match) : false };
       });
-      nMatched = slotDetail.filter((s) => s.matched).length;
     } else {
       // Order-independent group matching.
       const used = new Array(q.answers.length).fill(false);
@@ -254,25 +280,34 @@ function grade(q, ans, mark) {
         const val = slotDetail[s].value;
         if (!val) continue;
         for (let g = 0; g < q.answers.length; g++) {
-          if (!used[g] && matchesGroup(val, q.answers[g])) { used[g] = true; slotDetail[s].matched = true; break; }
+          if (!used[g] && matchAnswer(val, q.answers[g], q.match)) { used[g] = true; slotDetail[s].matched = true; break; }
         }
       }
-      nMatched = used.filter(Boolean).length;
     }
+    // Per-slot marker override flips that box's auto verdict.
+    const slotFlip = mark.slotFlip || [];
+    slotDetail.forEach((s, i) => { if (slotFlip[i]) s.matched = !s.matched; });
+    const nMatched = slotDetail.filter((s) => s.matched).length;
     detail.slots = slotDetail;
     if (q.scoring === "per-slot") {
       const per = max / q.answers.length;
       earned = nMatched * per;
       status = nMatched === q.answers.length ? "correct" : nMatched > 0 ? "partial" : "incorrect";
     } else {
-      const allMatched = used.every(Boolean);
+      const allMatched = nMatched === q.answers.length;
       earned = allMatched ? max : 0; status = allMatched ? "correct" : "incorrect";
     }
+    return { max, earned, status, needsMarking: false, detail };
   } else if (q.type === "photo-id") {
     const values = ans || [];
     const parts = q.parts.map((p, i) => {
       const val = (values[i] || "").trim();
-      let ok = val ? (p.match === "fuzzy" ? matchesGroup(val, p.answers) : coralMatch(val, p)) : false;
+      let ok = false;
+      if (val) {
+        ok = (p.match === "fuzzy-prefix" || p.match === "strict-prefix")
+          ? coralMatch(val, p)
+          : matchAnswer(val, p.answers, p.match);
+      }
       const flipped = !!(mark.partFlip || [])[i];
       if (flipped) ok = !ok;
       return { label: p.label, value: val, correct: ok, expected: p.answers[0], flipped: flipped };
@@ -328,6 +363,8 @@ function go(phase) { attempt().phase = phase; saveDB(); render(); window.scrollT
 function render() {
   const id = DB.activeExam;
   if (!id) return renderHome();
+  const meta = examMeta(id);
+  if (meta && meta.password && !unlocked[id]) return renderPasswordGate(meta);
   const att = attempt();
   const def = defCache[id];
   if (!def) { app.innerHTML = "<p class='muted'>Loading exam…</p>"; ensureDef(id).then(render); return; }
@@ -363,12 +400,40 @@ function renderHome() {
     } else {
       actions = `<button class="btn" data-open="${e.id}">Start exam</button>`;
     }
-    html += `<div class="card exam-card" style="${ts}"><h3><span class="theme-swatch" style="background:${swatchColor}"></span>${e.title} ${status}</h3>
+    html += `<div class="card exam-card" style="${ts}"><h3><span class="theme-swatch" style="background:${swatchColor}"></span>${e.title}${e.password ? " 🔒" : ""} ${status}</h3>
       <div class="btn-row" style="margin-top:10px">${actions}</div></div>`;
   }
   html += `</section>`;
   app.innerHTML = html;
   app.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => openExam(b.dataset.open)));
+}
+
+/* --- Password gate for protected exams --- */
+function renderPasswordGate(meta) {
+  applyTheme(meta.theme);
+  subtitle.textContent = meta.title;
+  app.innerHTML = `<section class="screen">
+    <div class="card center">
+      <div style="font-size:2.6rem">🔒</div>
+      <h2>${escapeHtml(meta.title)}</h2>
+      <p class="muted">This exam is password protected. Enter the access code to continue.</p>
+      <input id="pw-input" class="slot-input" type="password" inputmode="numeric" autocomplete="off" placeholder="Access code" style="text-align:center;max-width:220px;margin:4px auto 6px" />
+      <p id="pw-err" class="pending-note hidden">Incorrect code — try again.</p>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn ghost" id="pw-back">Back</button>
+        <button class="btn" id="pw-go">Unlock</button>
+      </div>
+    </div>
+  </section>`;
+  const input = app.querySelector("#pw-input");
+  const tryUnlock = () => {
+    if (input.value === String(meta.password)) { unlocked[meta.id] = true; render(); }
+    else { app.querySelector("#pw-err").classList.remove("hidden"); input.value = ""; input.focus(); }
+  };
+  app.querySelector("#pw-go").addEventListener("click", tryUnlock);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") tryUnlock(); });
+  app.querySelector("#pw-back").addEventListener("click", goHome);
+  input.focus();
 }
 
 /* --- Setup / student details --- */
@@ -654,10 +719,13 @@ function renderAnswerReview(q, ans, res) {
         ${q.guide ? guideBox(q.guide) : ""}`;
     case "text-slots": {
       const vals = ans || [];
+      const dslots = res.detail.slots || [];
       let out = `<p class="answer-line">${yourLabel}</p><ul style="margin:0 0 6px 18px">`;
       for (let i = 0; i < q.slots; i++) {
         const lbl = (q.slotLabels || [])[i];
-        out += `<li>${lbl ? `<span class="lbl">${escapeHtml(lbl)}:</span> ` : ""}${vals[i] ? escapeHtml(vals[i]) : "<span class='muted'>—</span>"}</li>`;
+        let tick = "";
+        if (q.grading !== "manual" && vals[i] && dslots[i]) tick = dslots[i].matched ? " ✓" : " ✗";
+        out += `<li>${lbl ? `<span class="lbl">${escapeHtml(lbl)}:</span> ` : ""}${vals[i] ? escapeHtml(vals[i]) : "<span class='muted'>—</span>"}${tick}</li>`;
       }
       out += `</ul>`;
       if (q.grading === "manual" && q.guide) out += guideBox(q.guide);
@@ -718,6 +786,17 @@ function renderMarkControls(q, res) {
     });
     return out + `</div>`;
   }
+  if (q.grading !== "manual" && q.type === "text-slots") {
+    // Per-box override toggles for auto multi-box questions.
+    let out = `<div class="override-block"><p class="override-head">Auto-marked — tap any box to override:</p>`;
+    (res.detail.slots || []).forEach((s, i) => {
+      const lbl = (q.slotLabels || [])[i];
+      out += `<div class="override-row">
+        <span class="override-name">${lbl ? `<b>${escapeHtml(lbl)})</b> ` : ""}${s.value ? escapeHtml(s.value) : "—"}</span>
+        <label class="vswitch" title="Correct / incorrect"><input type="checkbox" data-slot-flip="${i}" ${s.matched ? "checked" : ""}><span class="vslider"></span></label></div>`;
+    });
+    return out + `</div>`;
+  }
   // Other auto types: a tick/cross toggle showing the current verdict (checked = correct).
   const isCorrect = res.status === "correct";
   return `<div class="override-block"><label class="override">
@@ -747,6 +826,14 @@ function wireMarking(def, att) {
     att.marks[qid].partFlip = att.marks[qid].partFlip || [];
     const i = +b.dataset.partFlip;
     att.marks[qid].partFlip[i] = !att.marks[qid].partFlip[i];
+    rerender();
+  }));
+  app.querySelectorAll("[data-slot-flip]").forEach((b) => b.addEventListener("change", () => {
+    const qid = b.closest("[data-qid]").dataset.qid;
+    att.marks[qid] = att.marks[qid] || {};
+    att.marks[qid].slotFlip = att.marks[qid].slotFlip || [];
+    const i = +b.dataset.slotFlip;
+    att.marks[qid].slotFlip[i] = !att.marks[qid].slotFlip[i];
     rerender();
   }));
   app.querySelectorAll("[data-flip]").forEach((b) => b.addEventListener("change", () => {
