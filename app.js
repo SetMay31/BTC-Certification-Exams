@@ -193,9 +193,17 @@ function grade(q, ans, mark) {
       return { max, earned: ok ? max : 0, status: ok ? "correct" : "incorrect", needsMarking: false, detail: {} };
     }
     if (q.type === "text-slots") {
+      const values = ans || [];
+      // Whole-question marking (all-or-nothing): one mark for the entire answer.
+      if (q.scoring !== "per-slot" && !q.scoreGroups) {
+        const detailW = { slots: values.map((v, i) => ({ value: (v || "").trim(), label: (q.slotLabels || [])[i] || "" })) };
+        if (!isAnswered(q, ans)) return { max, earned: 0, status: "unanswered", needsMarking: false, detail: detailW };
+        if (mark.manual == null) return { max, earned: 0, status: "pending", needsMarking: true, detail: detailW };
+        const ok = mark.manual === true;
+        return { max, earned: ok ? max : 0, status: ok ? "correct" : "incorrect", needsMarking: false, detail: detailW };
+      }
       const slots = q.slots;
       const per = max / slots;
-      const values = ans || [];
       const slotMarks = mark.slotMarks || [];
       let needs = false;
       const detail = { slots: [] };
@@ -313,8 +321,10 @@ function grade(q, ans, mark) {
       return { label: p.label, value: val, correct: ok, expected: p.answers[0], flipped: flipped };
     });
     detail.parts = parts;
-    earned = parts.reduce((sum, p) => sum + (p.correct ? q.pointsPerPart : 0), 0);
     const nCorrect = parts.filter((p) => p.correct).length;
+    earned = q.scoring === "all-or-nothing"
+      ? (nCorrect === parts.length ? max : 0)
+      : parts.reduce((sum, p) => sum + (p.correct ? q.pointsPerPart : 0), 0);
     status = nCorrect === parts.length ? "correct" : nCorrect > 0 ? "partial" : "incorrect";
     // photo-id override handled per-part above; no whole-question override.
     return { max, earned, status, needsMarking: false, detail };
@@ -766,6 +776,13 @@ function renderMarkControls(q, res) {
     </div>`;
   }
   if (q.grading === "manual" && q.type === "text-slots") {
+    if (q.scoring !== "per-slot" && !q.scoreGroups) {
+      const m = mark.manual;
+      return `<div class="mark-controls">
+        <button class="mark-btn ${m === true ? "on-correct" : ""}" data-mark="correct">✓ Correct</button>
+        <button class="mark-btn ${m === false ? "on-incorrect" : ""}" data-mark="incorrect">✗ Incorrect</button>
+      </div>`;
+    }
     const sm = mark.slotMarks || [];
     let out = `<div style="margin-top:8px">`;
     (res.detail.slots || []).forEach((s, i) => {
@@ -966,6 +983,8 @@ function escapeAttr(s) { return escapeHtml(s); }
 /* ----------------------------------------------------------------------------
    Boot
 ---------------------------------------------------------------------------- */
+window.__test = { grade, deobfuscate };
+
 function boot() {
   if (DB.activeExam) {
     const meta = examMeta(DB.activeExam);
