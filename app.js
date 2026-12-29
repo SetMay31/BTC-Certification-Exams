@@ -503,6 +503,7 @@ function renderExam(def, att) {
     </div>
     <div class="btn-row" style="margin-top:10px">
       <button class="btn ghost" id="save-exit">Save &amp; exit</button>
+      <button class="btn ghost" id="restart">Start again</button>
     </div>
   </section>`;
   app.innerHTML = html;
@@ -512,7 +513,23 @@ function renderExam(def, att) {
   const next = app.querySelector("#next-btn"); if (next) next.addEventListener("click", () => { att.current++; saveDB(); render(); window.scrollTo(0, 0); });
   const fin = app.querySelector("#finish-btn"); if (fin) fin.addEventListener("click", () => attemptFinish(def, att));
   app.querySelector("#save-exit").addEventListener("click", goHome);
+  app.querySelector("#restart").addEventListener("click", () => confirmRestart(def, att));
   app.querySelectorAll("[data-jump]").forEach((b) => b.addEventListener("click", () => { att.current = +b.dataset.jump; saveDB(); render(); window.scrollTo(0, 0); }));
+}
+
+/* Reset the current exam attempt back to the first question (keeps the student's
+   name/date). Requires an explicit confirmation so progress isn't lost by accident. */
+function confirmRestart(def, att) {
+  showModal(
+    `<h3>Start again?</h3><p class="muted">This erases <b>all</b> your current answers for ${escapeHtml(def.title)} and restarts from the first question.<br><br>This cannot be undone.</p>`,
+    [
+      { label: "Cancel", class: "ghost", act: closeModal },
+      { label: "Erase & start again", class: "danger", act: () => {
+        att.answers = {}; att.marks = {}; att.current = 0; att.phase = "exam";
+        saveDB(); closeModal(); render(); window.scrollTo(0, 0);
+      } },
+    ]
+  );
 }
 
 /* Render the input control for a question type. */
@@ -983,8 +1000,6 @@ function escapeAttr(s) { return escapeHtml(s); }
 /* ----------------------------------------------------------------------------
    Boot
 ---------------------------------------------------------------------------- */
-window.__test = { grade, deobfuscate };
-
 function boot() {
   if (DB.activeExam) {
     const meta = examMeta(DB.activeExam);
