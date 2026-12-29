@@ -311,12 +311,3 @@ details[open] .group-summary::after { transform: rotate(180deg); }
 .sync-dot.ok { background: var(--good); }
 .sync-dot.warn { background: var(--warn); }
 .sync-dot.muted { background: var(--ink-muted); }
-
-.toast {
-  position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 16px);
-  background: var(--ink); color: #fff; padding: 11px 18px; border-radius: 10px;
-  font-size: 0.9rem; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.25);
-  opacity: 0; transition: opacity .3s ease, transform .3s ease; z-index: 2000;
-  max-width: 88vw; text-align: center;
-}
-.toast.show { opacity: 1; transform: translate(-50%, 0); }

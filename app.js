@@ -1006,9 +1006,7 @@ function renderResult(def, att) {
     <div class="card" id="sync-card" style="margin:14px 0">
       <div id="sync-status" class="sync-status"></div>
       <div class="btn-row" style="margin-top:10px">
-        <button class="btn" id="sync-btn">Save to BTC records</button>
-        <button class="btn ghost" id="share-btn">Share</button>
-        <button class="btn ghost" id="download">Download</button>
+        <button class="btn" id="download">Download results</button>
       </div>
     </div>
     <div class="btn-row" style="margin:14px 0">
@@ -1022,50 +1020,34 @@ function renderResult(def, att) {
     </div></section>`;
   app.innerHTML = html;
   app.querySelector("#to-review").addEventListener("click", () => { att.phase = "review"; saveDB(); render(); window.scrollTo(0, 0); });
-  app.querySelector("#sync-btn").addEventListener("click", () => syncResult(def, att, { manual: true }));
-  app.querySelector("#share-btn").addEventListener("click", () => shareResult(def, att));
   app.querySelector("#download").addEventListener("click", () => downloadSummary(def, att));
   app.querySelector("#home2").addEventListener("click", goHome);
   app.querySelector("#clear").addEventListener("click", () => confirmClear(def));
   updateSyncUI(att);
   // Auto-save to BTC records when a result is revealed (no-op if already sent).
+  // There is no manual "save" control — saving is automatic; if it can't reach
+  // the Sheet it queues and flushQueue() retries on reconnect / next launch.
   syncResult(def, att);
 }
 
-/* Update the result screen's sync status line + button to match att.sync. */
+/* Update the result screen's sync status line (informational only — saving is
+   automatic, so there is no control here, just a confirmation of what happened). */
 function updateSyncUI(att) {
   const statusEl = document.getElementById("sync-status");
-  const btn = document.getElementById("sync-btn");
   if (!statusEl) return;
   if (!DEFAULT_SYNC_URL) {
-    statusEl.innerHTML = `<span class="sync-dot muted"></span> Central BTC records aren't set up on this build yet — use <b>Share</b> or <b>Download</b> to keep this result.`;
-    if (btn) { btn.disabled = true; btn.textContent = "Save to BTC records"; }
+    statusEl.innerHTML = `<span class="sync-dot muted"></span> Central BTC records aren't set up on this build yet — use <b>Download</b> to keep this result.`;
     return;
   }
   const state = (att.sync && att.sync.state) || "idle";
   const MAP = {
-    idle: ["muted", "Not yet saved to BTC records.", "Save to BTC records", false],
-    sending: ["muted", "Saving to BTC records…", "Saving…", true],
-    sent: ["ok", "Saved to BTC records ✓", "Saved ✓", true],
-    queued: ["warn", "No connection — saved on this device and will upload automatically when you're back online.", "Retry now", false],
+    idle: ["muted", "Saving to BTC records…"],
+    sending: ["muted", "Saving to BTC records…"],
+    sent: ["ok", "Saved to BTC records ✓"],
+    queued: ["warn", "No connection — saved on this device and will upload to BTC records automatically when you're back online."],
   };
-  const [cls, msg, label, disabled] = MAP[state] || MAP.idle;
+  const [cls, msg] = MAP[state] || MAP.idle;
   statusEl.innerHTML = `<span class="sync-dot ${cls}"></span> ${msg}`;
-  if (btn) { btn.textContent = label; btn.disabled = disabled; }
-}
-
-/* Offline-friendly share: native share sheet → clipboard → modal fallback. */
-async function shareResult(def, att) {
-  const { max, earned, pct, pass } = computeScore(def, att);
-  const text = `Black Turtle Conservation — ${def.title}\n`
-    + `Student: ${att.student.name}\nDate: ${att.student.date}\n`
-    + `Score: ${pct}% (${round1(earned)}/${max} marks) — ${pass ? "PASS" : "NOT YET PASSED"} (pass mark ${def.passPct}%)`;
-  try {
-    if (navigator.share) { await navigator.share({ title: `${def.title} result — ${att.student.name}`, text }); return; }
-  } catch (e) { if (e && e.name === "AbortError") return; }
-  try { await navigator.clipboard.writeText(text); toast("Result summary copied to clipboard"); return; } catch (e) { /* ignore */ }
-  showModal(`<h3>Result summary</h3><pre style="white-space:pre-wrap;font-size:13px">${escapeHtml(text)}</pre>`,
-    [{ label: "Close", class: "", act: closeModal }]);
 }
 
 function confirmClear(def) {
@@ -1145,15 +1127,6 @@ function showModal(inner, buttons) {
   document.body.appendChild(back);
 }
 function closeModal() { const m = document.querySelector(".modal-back"); if (m) m.remove(); }
-
-function toast(msg) {
-  const t = document.createElement("div");
-  t.className = "toast";
-  t.textContent = msg;
-  document.body.appendChild(t);
-  requestAnimationFrame(() => t.classList.add("show"));
-  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 2600);
-}
 
 function round1(n) { return Math.round(n * 10) / 10; }
 function escapeHtml(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
