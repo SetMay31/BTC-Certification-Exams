@@ -517,16 +517,17 @@ function renderExam(def, att) {
   app.querySelectorAll("[data-jump]").forEach((b) => b.addEventListener("click", () => { att.current = +b.dataset.jump; saveDB(); render(); window.scrollTo(0, 0); }));
 }
 
-/* Reset the current exam attempt back to the first question (keeps the student's
-   name/date). Requires an explicit confirmation so progress isn't lost by accident. */
+/* Wipe the current exam attempt and return to the home screen (the exam's card
+   then reads "Start exam" again). Requires an explicit confirmation so progress
+   isn't lost by accident. */
 function confirmRestart(def, att) {
   showModal(
-    `<h3>Start again?</h3><p class="muted">This erases <b>all</b> your current answers for ${escapeHtml(def.title)} and restarts from the first question.<br><br>This cannot be undone.</p>`,
+    `<h3>Start again?</h3><p class="muted">This erases <b>all</b> your current answers for ${escapeHtml(def.title)} and returns you to the home screen.<br><br>This cannot be undone.</p>`,
     [
       { label: "Cancel", class: "ghost", act: closeModal },
       { label: "Erase & start again", class: "danger", act: () => {
-        att.answers = {}; att.marks = {}; att.current = 0; att.phase = "exam";
-        saveDB(); closeModal(); render(); window.scrollTo(0, 0);
+        delete DB.attempts[def.id];
+        closeModal(); goHome();
       } },
     ]
   );
