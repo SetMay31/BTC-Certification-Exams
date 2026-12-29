@@ -81,7 +81,7 @@ let DB = loadDB();
 
    DEPLOY: see apps-script.gs. After deploying, paste the /exec URL below.
 ---------------------------------------------------------------------------- */
-const DEFAULT_SYNC_URL = ""; // e.g. "https://script.google.com/macros/s/XXXX/exec"
+const DEFAULT_SYNC_URL = "https://script.google.com/macros/s/AKfycbypqwa8Hiy_j4uwdN9UZ7WVLvQt1CwBAiFoZVKsYENFu38VjY8L1Hyj3fr4tYhKCU7S/exec";
 const SYNC_SECRET = "b7f3c0a9-2e41-4d88-9a6c-5f10d2e7b394-btcexam1"; // must match apps-script.gs
 const QUEUE_KEY = "btc-exam-sync-queue-v1";
 
