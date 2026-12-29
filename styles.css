@@ -304,3 +304,19 @@ details[open] .group-summary::after { transform: rotate(180deg); }
 
 .sticky-actions { position: sticky; bottom: 0; background: linear-gradient(to top, var(--bg) 70%, transparent); padding: 12px 0; }
 .pending-note { color: var(--warn); font-weight: 600; text-align: center; margin-bottom: 8px; }
+
+/* --- Results sync status + toast --- */
+.sync-status { display: flex; align-items: flex-start; gap: 8px; font-size: 0.9rem; line-height: 1.4; }
+.sync-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; margin-top: 4px; background: var(--ink-muted); }
+.sync-dot.ok { background: var(--good); }
+.sync-dot.warn { background: var(--warn); }
+.sync-dot.muted { background: var(--ink-muted); }
+
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 16px);
+  background: var(--ink); color: #fff; padding: 11px 18px; border-radius: 10px;
+  font-size: 0.9rem; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+  opacity: 0; transition: opacity .3s ease, transform .3s ease; z-index: 2000;
+  max-width: 88vw; text-align: center;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }

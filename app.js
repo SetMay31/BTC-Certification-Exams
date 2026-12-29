@@ -73,11 +73,115 @@ function saveDB() {
 }
 let DB = loadDB();
 
+/* ----------------------------------------------------------------------------
+   Central results sync — appends each completed, marked result to a master
+   Google Sheet via an Apps Script web app (mirrors the BTC survey apps). A
+   result that can't be sent (offline / error) is queued in localStorage and
+   retried automatically when back online. Share/Download always work offline.
+
+   DEPLOY: see apps-script.gs. After deploying, paste the /exec URL below.
+---------------------------------------------------------------------------- */
+const DEFAULT_SYNC_URL = ""; // e.g. "https://script.google.com/macros/s/XXXX/exec"
+const SYNC_SECRET = "b7f3c0a9-2e41-4d88-9a6c-5f10d2e7b394-btcexam1"; // must match apps-script.gs
+const QUEUE_KEY = "btc-exam-sync-queue-v1";
+
+function loadQueue() { try { return JSON.parse(localStorage.getItem(QUEUE_KEY)) || []; } catch (e) { return []; } }
+function saveQueue(q) { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e) { /* ignore */ } }
+function uuid() {
+  try { if (crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) { /* ignore */ }
+  return "id-" + Date.now() + "-" + Math.random().toString(16).slice(2);
+}
+
+/* Flat row for one attempt, matching the COLUMNS order in apps-script.gs. */
+function buildResultRow(def, att) {
+  const { graded, max, earned, pct, pass } = computeScore(def, att);
+  const subs = [];
+  graded.forEach((g) => {
+    let s = subs.find((x) => x.sub === g.q.subtopic);
+    if (!s) { s = { sub: g.q.subtopic, e: 0, m: 0 }; subs.push(s); }
+    s.e += g.res.earned; s.m += g.res.max;
+  });
+  const breakdown = subs.map((s) => `${s.sub}: ${round1(s.e)}/${s.m}`).join(" · ");
+  return {
+    attemptId: att.id,
+    submittedAt: new Date().toISOString(),
+    exam: def.title,
+    examId: def.id,
+    student: att.student.name,
+    examDate: att.student.date,
+    scorePct: pct,
+    marksEarned: round1(earned),
+    marksMax: max,
+    passMark: def.passPct,
+    outcome: pass ? "PASS" : "NOT YET PASSED",
+    breakdown,
+  };
+}
+
+/* POST one result row to the Apps Script endpoint. Throws on any failure. */
+async function pushRow(row) {
+  if (!DEFAULT_SYNC_URL) throw new Error("No sync URL configured");
+  const res = await fetch(DEFAULT_SYNC_URL, {
+    method: "POST",
+    // Apps Script rejects preflight — text/plain keeps it a "simple" request.
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ secret: SYNC_SECRET, result: row }),
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const data = await res.json().catch(() => ({}));
+  if (data && data.ok === false) throw new Error(data.error || "Apps Script error");
+  return data;
+}
+
+/* Submit (or re-submit) the active result. Updates att.sync and the result UI.
+   Skips a no-op resend unless `manual` (the examiner tapped the button). */
+async function syncResult(def, att, opts) {
+  opts = opts || {};
+  if (!att.id) att.id = uuid();
+  const row = buildResultRow(def, att);
+  att.sync = att.sync || {};
+  if (!DEFAULT_SYNC_URL) { updateSyncUI(att); return; }
+  if (!opts.manual && att.sync.state === "sent" && att.sync.pct === row.scorePct) { updateSyncUI(att); return; }
+
+  att.sync.state = "sending"; saveDB(); updateSyncUI(att);
+  try {
+    await pushRow(row);
+    att.sync = { state: "sent", at: row.submittedAt, pct: row.scorePct };
+    saveQueue(loadQueue().filter((r) => r.attemptId !== att.id)); // drop any queued copy
+  } catch (e) {
+    const q = loadQueue().filter((r) => r.attemptId !== att.id);
+    q.push(row); saveQueue(q);
+    att.sync = { state: "queued", at: row.submittedAt, pct: row.scorePct, error: e.message };
+  }
+  saveDB(); updateSyncUI(att);
+}
+
+/* Retry any queued results. Reconciles the on-screen attempt if its row flushes. */
+async function flushQueue() {
+  if (!DEFAULT_SYNC_URL || !navigator.onLine) return;
+  let q = loadQueue();
+  const flushed = [];
+  while (q.length) {
+    try { await pushRow(q[0]); flushed.push(q[0].attemptId); q.shift(); saveQueue(q); }
+    catch (e) { break; }
+  }
+  if (!flushed.length) return;
+  let changed = false;
+  Object.keys(DB.attempts).forEach((id) => {
+    const a = DB.attempts[id];
+    if (a && a.sync && a.sync.state === "queued" && flushed.includes(a.id)) { a.sync.state = "sent"; changed = true; }
+  });
+  if (changed) saveDB();
+  const cur = attempt();
+  if (cur && cur.phase === "result") updateSyncUI(cur);
+}
+window.addEventListener("online", flushQueue);
+
 function attempt() { return DB.attempts[DB.activeExam]; }
 function examMeta(id) { return EXAMS.find((e) => e.id === id); }
 
 function newAttempt() {
-  return { student: { name: "", date: todayISO() }, answers: {}, marks: {}, phase: "setup", current: 0, started: false };
+  return { id: uuid(), student: { name: "", date: todayISO() }, answers: {}, marks: {}, phase: "setup", current: 0, started: false };
 }
 function todayISO() {
   const d = new Date();
@@ -898,10 +1002,17 @@ function renderResult(def, att) {
       <div class="result-badge">${pass ? "PASS" : "NOT YET PASSED"}</div>
       <div class="result-name">${escapeHtml(att.student.name)} · ${escapeHtml(def.title)} · ${escapeHtml(att.student.date)}</div>
     </div>
-    <p class="small muted center">Pass mark: ${def.passPct}%. Screenshot this screen to keep a copy, or download the full summary below.</p>
+    <p class="small muted center">Pass mark: ${def.passPct}%.</p>
+    <div class="card" id="sync-card" style="margin:14px 0">
+      <div id="sync-status" class="sync-status"></div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn" id="sync-btn">Save to BTC records</button>
+        <button class="btn ghost" id="share-btn">Share</button>
+        <button class="btn ghost" id="download">Download</button>
+      </div>
+    </div>
     <div class="btn-row" style="margin:14px 0">
       <button class="btn ghost" id="to-review">Re-open marking</button>
-      <button class="btn" id="download">Download summary</button>
     </div>
     <h3>Full breakdown</h3>`;
   graded.forEach((g, i) => { html += reviewCard(g.q, g.ans, g.res, i + 1, false); });
@@ -911,9 +1022,50 @@ function renderResult(def, att) {
     </div></section>`;
   app.innerHTML = html;
   app.querySelector("#to-review").addEventListener("click", () => { att.phase = "review"; saveDB(); render(); window.scrollTo(0, 0); });
+  app.querySelector("#sync-btn").addEventListener("click", () => syncResult(def, att, { manual: true }));
+  app.querySelector("#share-btn").addEventListener("click", () => shareResult(def, att));
   app.querySelector("#download").addEventListener("click", () => downloadSummary(def, att));
   app.querySelector("#home2").addEventListener("click", goHome);
   app.querySelector("#clear").addEventListener("click", () => confirmClear(def));
+  updateSyncUI(att);
+  // Auto-save to BTC records when a result is revealed (no-op if already sent).
+  syncResult(def, att);
+}
+
+/* Update the result screen's sync status line + button to match att.sync. */
+function updateSyncUI(att) {
+  const statusEl = document.getElementById("sync-status");
+  const btn = document.getElementById("sync-btn");
+  if (!statusEl) return;
+  if (!DEFAULT_SYNC_URL) {
+    statusEl.innerHTML = `<span class="sync-dot muted"></span> Central BTC records aren't set up on this build yet — use <b>Share</b> or <b>Download</b> to keep this result.`;
+    if (btn) { btn.disabled = true; btn.textContent = "Save to BTC records"; }
+    return;
+  }
+  const state = (att.sync && att.sync.state) || "idle";
+  const MAP = {
+    idle: ["muted", "Not yet saved to BTC records.", "Save to BTC records", false],
+    sending: ["muted", "Saving to BTC records…", "Saving…", true],
+    sent: ["ok", "Saved to BTC records ✓", "Saved ✓", true],
+    queued: ["warn", "No connection — saved on this device and will upload automatically when you're back online.", "Retry now", false],
+  };
+  const [cls, msg, label, disabled] = MAP[state] || MAP.idle;
+  statusEl.innerHTML = `<span class="sync-dot ${cls}"></span> ${msg}`;
+  if (btn) { btn.textContent = label; btn.disabled = disabled; }
+}
+
+/* Offline-friendly share: native share sheet → clipboard → modal fallback. */
+async function shareResult(def, att) {
+  const { max, earned, pct, pass } = computeScore(def, att);
+  const text = `Black Turtle Conservation — ${def.title}\n`
+    + `Student: ${att.student.name}\nDate: ${att.student.date}\n`
+    + `Score: ${pct}% (${round1(earned)}/${max} marks) — ${pass ? "PASS" : "NOT YET PASSED"} (pass mark ${def.passPct}%)`;
+  try {
+    if (navigator.share) { await navigator.share({ title: `${def.title} result — ${att.student.name}`, text }); return; }
+  } catch (e) { if (e && e.name === "AbortError") return; }
+  try { await navigator.clipboard.writeText(text); toast("Result summary copied to clipboard"); return; } catch (e) { /* ignore */ }
+  showModal(`<h3>Result summary</h3><pre style="white-space:pre-wrap;font-size:13px">${escapeHtml(text)}</pre>`,
+    [{ label: "Close", class: "", act: closeModal }]);
 }
 
 function confirmClear(def) {
@@ -994,6 +1146,15 @@ function showModal(inner, buttons) {
 }
 function closeModal() { const m = document.querySelector(".modal-back"); if (m) m.remove(); }
 
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = msg;
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add("show"));
+  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 2600);
+}
+
 function round1(n) { return Math.round(n * 10) / 10; }
 function escapeHtml(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function escapeAttr(s) { return escapeHtml(s); }
@@ -1002,6 +1163,7 @@ function escapeAttr(s) { return escapeHtml(s); }
    Boot
 ---------------------------------------------------------------------------- */
 function boot() {
+  flushQueue(); // retry any results queued on a previous (offline) session
   if (DB.activeExam) {
     const meta = examMeta(DB.activeExam);
     if (meta) { applyTheme(meta.theme); ensureDef(DB.activeExam).then(render); return; }
