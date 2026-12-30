@@ -280,6 +280,7 @@ function isAnswered(q, ans) {
     case "text-slots": return Array.isArray(ans) && ans.some((s) => (s || "").trim() !== "");
     case "photo-id": return Array.isArray(ans) && ans.some((s) => (s || "").trim() !== "");
     case "order": return Array.isArray(ans) && ans.join("|") !== q.options.join("|");
+    case "match": return Array.isArray(ans) && ans.some((v) => v != null && v !== "");
     default: return false;
   }
 }
@@ -373,6 +374,26 @@ function grade(q, ans, mark) {
     earned = nRight * per;
     status = nRight === q.answer.length ? "correct" : nRight > 0 ? "partial" : "incorrect";
     detail.order = { current: cur, correct: q.answer, nRight };
+  } else if (q.type === "match") {
+    const assigned = ans || [];
+    const slotFlip = mark.slotFlip || [];
+    const slots = q.left.map((lab, i) => {
+      const chosen = assigned[i];
+      let matched = chosen != null && chosen === q.answer[i];
+      if (slotFlip[i]) matched = !matched;
+      return { left: lab, chosen: chosen != null ? q.options[chosen] : "", chosenIdx: (chosen != null ? chosen : null), matched };
+    });
+    detail.slots = slots;
+    const nMatched = slots.filter((s) => s.matched).length;
+    if (q.scoring === "all-or-nothing") {
+      const all = nMatched === q.left.length;
+      earned = all ? max : 0; status = all ? "correct" : "incorrect";
+    } else {
+      const per = max / q.left.length;
+      earned = nMatched * per;
+      status = nMatched === q.left.length ? "correct" : nMatched > 0 ? "partial" : "incorrect";
+    }
+    return { max, earned, status, needsMarking: false, detail };
   } else if (q.type === "number") {
     const num = parseFloat(String(ans).replace(",", "."));
     const ok = !isNaN(num) && Math.abs(num - q.answer) < 1e-9;
@@ -680,6 +701,23 @@ function renderInput(q, ans) {
           </span>
         </div>`).join("") + `</div>`;
     }
+    case "match": {
+      const assigned = ans || new Array(q.left.length).fill(null);
+      let out = `<p class="select-hint">Drag each option onto the matching item — or tap an option then tap a box.</p><div class="match-wrap"><div class="match-rows">`;
+      q.left.forEach((lab, i) => {
+        const oi = assigned[i];
+        const chip = oi != null
+          ? `<span class="match-chip placed" data-opt="${oi}" data-from="slot" data-slot="${i}">${escapeHtml(q.options[oi])}</span>`
+          : `<span class="match-ph">Drop here</span>`;
+        out += `<div class="match-row"><span class="match-left">${escapeHtml(lab)}</span><span class="match-slot" data-slot="${i}">${chip}</span></div>`;
+      });
+      out += `</div><div class="match-pool" data-pool="1">`;
+      q.options.forEach((opt, oi) => {
+        if (!assigned.includes(oi)) out += `<span class="match-chip" data-opt="${oi}" data-from="pool">${escapeHtml(opt)}</span>`;
+      });
+      out += `</div></div>`;
+      return out;
+    }
     case "photo-id": {
       const vals = ans || [];
       const noun = q.inputNoun || "Answer";
@@ -730,7 +768,108 @@ function wireInput(q, att) {
       att.answers[q.id] = arr; saveDB();
       renderExam(defCache[DB.activeExam], att);
     }));
+  } else if (q.type === "match") {
+    wireMatch(q, att);
   }
+}
+
+/* Drag-and-drop (pointer-based, touch-friendly) + tap-to-place for "match". */
+function wireMatch(q, att) {
+  const assigned = () => (att.answers[q.id] || new Array(q.left.length).fill(null)).slice();
+  const commit = (arr) => {
+    att.answers[q.id] = arr; saveDB();
+    renderExam(defCache[DB.activeExam], att);
+  };
+  // apply a move of option `opt` (from pool, or from slot `srcSlot`) onto a target.
+  const applyMove = (opt, srcSlot, targetKind, targetSlot) => {
+    const arr = assigned();
+    if (targetKind === "slot") {
+      if (srcSlot === targetSlot) return;            // dropped back on itself
+      const prev = arr[targetSlot];                  // option already in the target box (or null)
+      arr[targetSlot] = opt;
+      if (srcSlot != null) arr[srcSlot] = prev;      // swap: source box takes the displaced option
+      // from pool: `prev` (if any) is now unassigned -> returns to pool automatically
+    } else {                                          // dropped on the pool
+      if (srcSlot != null) arr[srcSlot] = null;
+    }
+    commit(arr);
+  };
+
+  // --- tap-to-place ---
+  let picked = null; // { opt, srcSlot }
+  const clearPicked = () => { picked = null; app.querySelectorAll(".match-chip.sel").forEach((c) => c.classList.remove("sel")); };
+  app.querySelectorAll(".match-chip").forEach((chip) => {
+    chip.addEventListener("click", (e) => {
+      if (chip.dataset.dragged) { delete chip.dataset.dragged; return; } // a drag just happened — ignore the click
+      e.stopPropagation();
+      const opt = +chip.dataset.opt;
+      const srcSlot = chip.dataset.from === "slot" ? +chip.dataset.slot : null;
+      if (picked && picked.opt === opt) { clearPicked(); return; }
+      clearPicked(); picked = { opt, srcSlot }; chip.classList.add("sel");
+    });
+  });
+  app.querySelectorAll(".match-slot").forEach((slot) => {
+    slot.addEventListener("click", () => {
+      if (!picked) return;
+      const t = +slot.dataset.slot; const p = picked; clearPicked();
+      applyMove(p.opt, p.srcSlot, "slot", t);
+    });
+  });
+  const pool = app.querySelector(".match-pool");
+  if (pool) pool.addEventListener("click", (e) => {
+    if (!picked || e.target.closest(".match-chip")) return;
+    const p = picked; clearPicked();
+    applyMove(p.opt, p.srcSlot, "pool", null);
+  });
+
+  // --- pointer drag ---
+  app.querySelectorAll(".match-chip").forEach((chip) => {
+    chip.addEventListener("pointerdown", (e) => {
+      if (e.button != null && e.button !== 0) return;
+      const opt = +chip.dataset.opt;
+      const srcSlot = chip.dataset.from === "slot" ? +chip.dataset.slot : null;
+      const startX = e.clientX, startY = e.clientY;
+      let clone = null, dragging = false, hover = null;
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!dragging && Math.hypot(dx, dy) < 6) return;
+        if (!dragging) {
+          dragging = true;
+          clone = chip.cloneNode(true);
+          clone.classList.add("match-drag");
+          const r = chip.getBoundingClientRect();
+          clone.style.width = r.width + "px";
+          document.body.appendChild(clone);
+          chip.classList.add("ghost");
+        }
+        ev.preventDefault();
+        clone.style.left = ev.clientX + "px";
+        clone.style.top = ev.clientY + "px";
+        clone.style.display = "none";
+        const under = document.elementFromPoint(ev.clientX, ev.clientY);
+        clone.style.display = "";
+        const tgt = under && under.closest(".match-slot, .match-pool");
+        if (hover && hover !== tgt) hover.classList.remove("drop-hover");
+        if (tgt) { tgt.classList.add("drop-hover"); hover = tgt; } else hover = null;
+      };
+      const onUp = (ev) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        if (!dragging) return;                       // was a tap, let click handler run
+        chip.dataset.dragged = "1";
+        if (clone) clone.remove();
+        if (hover) hover.classList.remove("drop-hover");
+        const under = document.elementFromPoint(ev.clientX, ev.clientY);
+        const tgt = under && under.closest(".match-slot, .match-pool");
+        clearPicked();
+        if (!tgt) { chip.classList.remove("ghost"); return; }
+        if (tgt.classList.contains("match-pool")) applyMove(opt, srcSlot, "pool", null);
+        else applyMove(opt, srcSlot, "slot", +tgt.dataset.slot);
+      };
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", onUp);
+    });
+  });
 }
 function refreshOptionStyles() {
   app.querySelectorAll(".option").forEach((o) => {
@@ -882,6 +1021,20 @@ function renderAnswerReview(q, ans, res) {
       return `<div>${parts.map((p) =>
         `<p class="answer-line"><b>${p.label})</b> ${p.value ? escapeHtml(p.value) : "—"} — <span class="correct-ans">${escapeHtml(p.expected)}</span> ${p.correct ? "✓" : "✗"}</p>`).join("")}</div>`;
     }
+    case "match": {
+      const slots = (res.detail.slots && res.detail.slots.length)
+        ? res.detail.slots
+        : q.left.map((l, i) => ({ left: l, chosen: (ans && ans[i] != null) ? q.options[ans[i]] : "", matched: false }));
+      let out = `<p class="answer-line">${yourLabel}</p><ul style="margin:0 0 6px 18px">`;
+      slots.forEach((s, i) => {
+        const correctOpt = q.options[q.answer[i]];
+        const tick = s.chosen
+          ? (s.matched ? " ✓" : ` ✗ <span class="correct-ans">(${escapeHtml(correctOpt)})</span>`)
+          : ` <span class="correct-ans">(${escapeHtml(correctOpt)})</span>`;
+        out += `<li><span class="lbl">${escapeHtml(s.left)}:</span> ${s.chosen ? escapeHtml(s.chosen) : "<span class='muted'>—</span>"}${tick}</li>`;
+      });
+      return out + `</ul>`;
+    }
     default: return "";
   }
 }
@@ -915,6 +1068,15 @@ function renderMarkControls(q, res) {
       out += `<div class="slot-mark-row"><span class="txt">${lbl}${escapeHtml(s.value)}</span>
         <button class="mark-btn ${sm[i] === true ? "on-correct" : ""}" data-slot-mark="${i}" data-v="correct">✓</button>
         <button class="mark-btn ${sm[i] === false ? "on-incorrect" : ""}" data-slot-mark="${i}" data-v="incorrect">✗</button></div>`;
+    });
+    return out + `</div>`;
+  }
+  if (q.type === "match") {
+    let out = `<div class="override-block"><p class="override-head">Auto-marked — tap any pair to override:</p>`;
+    (res.detail.slots || []).forEach((s, i) => {
+      out += `<div class="override-row">
+        <span class="override-name"><b>${escapeHtml(s.left)}:</b> ${s.chosen ? escapeHtml(s.chosen) : "—"}</span>
+        <label class="vswitch" title="Correct / incorrect"><input type="checkbox" data-slot-flip="${i}" ${s.matched ? "checked" : ""}><span class="vslider"></span></label></div>`;
     });
     return out + `</div>`;
   }
@@ -1077,6 +1239,7 @@ function downloadSummary(def, att) {
     else if (q.type === "free-text") yourAns = ans || "—";
     else if (q.type === "text-slots") yourAns = (ans || []).filter(Boolean).join(", ") || "—";
     else if (q.type === "order") yourAns = ((r.detail.order && r.detail.order.current) || ans || q.options).map((x, i) => `${i + 1}. ${x}`).join("; ");
+    else if (q.type === "match") yourAns = (r.detail.slots || []).map((s) => `${s.left}: ${s.chosen || "—"}`).join("; ");
     else if (q.type === "photo-id") yourAns = (r.detail.parts || []).map((p) => `${p.label}: ${p.value || "—"}`).join("; ");
     let correct = "";
     if (q.type === "mc-single") correct = q.options[q.answer];
@@ -1085,6 +1248,7 @@ function downloadSummary(def, att) {
     else if (q.type === "number") correct = q.answer + (q.unit || "");
     else if (q.type === "text-slots" && q.answers) correct = q.answers.map((gr) => gr[0]).join(", ");
     else if (q.type === "order") correct = q.answer.map((x, i) => `${i + 1}. ${Array.isArray(x) ? x.join(" or ") : x}`).join("; ");
+    else if (q.type === "match") correct = q.left.map((l, i) => `${l}: ${q.options[q.answer[i]]}`).join("; ");
     else if (q.type === "photo-id") correct = (r.detail.parts || []).map((p) => `${p.label}: ${p.expected}`).join("; ");
     else if (q.grading === "manual") correct = "(marker assessed)";
     return `<tr><td>${i + 1}</td><td>${escapeHtml(q.prompt)}</td><td>${escapeHtml(yourAns)}</td><td>${escapeHtml(correct)}</td><td>${verdict}</td><td style="text-align:center">${round1(r.earned)}/${r.max}</td></tr>`;
