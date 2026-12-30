@@ -2,7 +2,7 @@
 // Caches the app shell + exam data + images so it works fully offline.
 // Bump CACHE_VERSION whenever app files change so clients pick up updates.
 
-const CACHE_VERSION = "btc-exams-v28";
+const CACHE_VERSION = "btc-exams-v29";
 const SHELL = [
   "./",
   "./index.html",
@@ -10,8 +10,13 @@ const SHELL = [
   "./app.js",
   "./manifest.json",
   "./data/conservation-specialist.enc",
+  "./data/reef-specialist.enc",
   "./data/master-conservationist.enc",
   "./data/scientific-diver.enc",
+  "./assets/reef/echinophyllia.jpg?v=13",
+  "./assets/reef/psammocora.jpg?v=13",
+  "./assets/reef/leptastrea.jpg?v=13",
+  "./assets/reef/leptoseris.jpg?v=13",
   "./assets/logo.png",
   "./assets/icon.svg",
   "./assets/app-icon.png",

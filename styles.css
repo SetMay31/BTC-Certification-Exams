@@ -37,6 +37,14 @@ body[data-theme="light"] {
   --accent-soft: #e0f2ee;
   --topbar: #2f6f63;
 }
+/* Reef Specialist — aqua teal (between light and mid) */
+body[data-theme="aqua"] {
+  --accent: #4fb0a8;
+  --accent-2: #3f9a92;
+  --accent-ink: #246159;
+  --accent-soft: #dcf0ec;
+  --topbar: #255a52;
+}
 /* Master Conservationist — blue teal */
 body[data-theme="mid"] {
   --accent: #2f8a9c;

@@ -9,6 +9,7 @@
 ---------------------------------------------------------------------------- */
 const EXAMS = [
   { id: "conservation-specialist", title: "Conservation Specialist", theme: "light", data: "data/conservation-specialist.enc", available: true },
+  { id: "reef-specialist", title: "Reef Specialist", theme: "aqua", data: "data/reef-specialist.enc", available: true },
   { id: "master-conservationist", title: "Master Conservationist", theme: "mid", data: "data/master-conservationist.enc", available: true },
   { id: "scientific-diver", title: "Scientific Diver", theme: "dark", data: "data/scientific-diver.enc", available: true },
   { id: "condiv-idc-exam", title: "ConDiv IDC Exam", theme: "darkest", data: "data/condiv-idc.enc", available: true, password: "0000" },
@@ -25,6 +26,7 @@ const ASSET_VER = "13";
 /* Per-theme colours (mirror the CSS themes) so home cards can be themed individually. */
 const THEME_COLORS = {
   light: { accent: "#6fc3b4", accent2: "#55ad9d", ink: "#2f6f63", soft: "#e0f2ee" },
+  aqua: { accent: "#4fb0a8", accent2: "#3f9a92", ink: "#246159", soft: "#dcf0ec" },
   mid: { accent: "#2f8a9c", accent2: "#24707f", ink: "#184a56", soft: "#d5e9ee" },
   dark: { accent: "#1d5266", accent2: "#143d4d", ink: "#0c2a36", soft: "#c9dde5" },
   darkest: { accent: "#123c4c", accent2: "#0c2a36", ink: "#06171f", soft: "#bfd4dc" },
